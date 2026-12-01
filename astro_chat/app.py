@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, model_validator
 from astro_engine import guard
 
 from . import checks, facts
+from . import retrieval
 from .retrieval import BookIndex
 
 log = logging.getLogger("astro_chat")
@@ -115,6 +116,10 @@ class Session:
     expires: float
     history: list[dict] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def context(self) -> dict:
+        return facts.query_context(self.facts)
 
 
 class SessionStore(Protocol):
@@ -315,7 +320,7 @@ def create_app(engine_transport=None, llm_transport=None, books_dir: str | None 
     async def message(sid: str, req: MessageRequest):
         s = live(sid)
         async with s.lock:
-            hits = books.search(req.message, k=int(_env("CHAT_TOP_K", "5")))
+            hits = books.search(retrieval.expand_query(req.message, s.context), k=int(_env("CHAT_TOP_K", "5")))
             passages = "\n\n".join(
                 f"[P{i}] {h.book}" + (f", ch.{h.chapter}" if h.chapter else "")
                 + (f", p.{h.page}" if h.page else "") + f"\n{h.text}"
