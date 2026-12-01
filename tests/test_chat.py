@@ -327,3 +327,125 @@ def test_sweep_purges_expired():
     store.sessions[dead.id].expires = 0
     assert store.sweep() == 1
     assert dead.id not in store.sessions and live.id in store.sessions
+
+
+# ---- retrieval quality -----------------------------------------------------
+
+# Shaped like the Santhanam OCR: glued words, Devanagari read as Latin junk,
+# and a curse chapter that repeats the query's words between garble.
+VERSE_BOOK = """CHAPTER 24 Effects of Bhava Lords
+Page 180
+     qfli qrqi iilGt: tRt qnRfHF.til: I
+     qqfri:t aqftrdtrr$r qRErqfitta:ll t tll
+6. If theascendantlord is in the 6th and relatedto a malefic, the native
+will be bereft of physical happiness and will be troubled by enemies.
+Notes: The ascendantlord going to the 6th housewill make the native
+suffer from diseases if there is no benefic aspect.
+7. If the ascendant lord is in the 7th, the native will have a wife who
+does not live long and he will wander about.
+CHAPTER 82 Curses of Previous Birth
+Page 790
+lord lord ascendant qqfF lQq: 6th lord {tfi{a'l gqattlit:llqll ascendant
+tqt qf{ dfeqa:I Itlt ga ftual i< lord 6th sixth rnrnfqq: gqqii lord
+ascendant gt{i ilii cnil: g?ilFl ua{il: l' Serql6oEt[: r6ITIt targr: q('FIIiFEllllll
+"""
+
+
+@pytest.fixture
+def verse_index(tmp_path):
+    (tmp_path / "bphs_santhanam_v1.txt").write_text(VERSE_BOOK, encoding="utf-8")
+    return retrieval.BookIndex.load(str(tmp_path))
+
+
+def test_garbled_tokens_detected():
+    assert retrieval.looks_like_word("ascendant")
+    assert retrieval.looks_like_word("6th")
+    for junk in ("qfli", "iilGt", "qnRfHF.til", "gqattlit:llqll", "r6ITIt", "{tfi{a'l"):
+        assert not retrieval.looks_like_word(junk), junk
+
+
+def test_noisy_chunk_does_not_outrank_verse(verse_index):
+    hits = verse_index.search("What does my lagna lord in the sixth house mean?", k=3)
+    assert hits and hits[0].chapter == "24"
+    assert "6th" in hits[0].text
+    assert all(h.chapter != "82" for h in hits)
+
+
+def test_glued_words_are_split(verse_index):
+    assert "ascendant" in retrieval.tokens("theascendantlord", verse_index.vocab)
+    assert "lord" in retrieval.tokens("theascendantlord", verse_index.vocab)
+
+
+def test_garble_lines_stripped_from_snippets(verse_index):
+    hit = verse_index.search("ascendant lord 6th", k=1)[0]
+    assert "qqfri" not in hit.text and "tRt" not in hit.text
+
+
+def test_query_terms_are_normalised():
+    assert retrieval.tokens("Lagna lord in sixth") == retrieval.tokens("ascendant lord in 6th")
+
+
+def test_query_expansion_from_chart(engine_data):
+    ctx = facts.query_context(facts.fact_sheet(*engine_data))
+    assert ctx["house_lords"][1] == "Mars"
+    assert ctx["placements"]["Mars"]["house"] == 1
+    assert ctx["dasha"][0] == "Mars"
+    q = retrieval.expand_query("How is my lagna lord placed?", ctx)
+    assert "ascendant lord in 1st house" in q
+    q = retrieval.expand_query("What about the 2nd lord?", ctx)
+    assert "2nd lord in 8th house" in q  # Jupiter, lord of 2, sits in 8
+    q = retrieval.expand_query("Tell me about Saturn", ctx)
+    assert "saturn in 2nd house" in q.lower() and "dhanu" in q.lower()
+    q = retrieval.expand_query("What does my current dasha bring?", ctx)
+    assert "mars" in q.lower() and "sun" in q.lower()
+    assert retrieval.expand_query("hello", ctx).startswith("hello")
+
+
+# ---- richer fact sheet -----------------------------------------------------
+
+def test_fact_sheet_aspects(engine_data):
+    sheet = facts.fact_sheet(*engine_data)
+    assert "Mars (house 1) aspects houses 4, 7, 8; grahas Jupiter" in sheet
+
+
+def test_fact_sheet_conjunctions(engine_data):
+    sheet = facts.fact_sheet(*engine_data)
+    assert "Mercury + Saturn in Dhanu (house 2)" in sheet
+
+
+def test_fact_sheet_natural_nature(engine_data):
+    chart = engine_data[0]
+    sheet = facts.fact_sheet(*engine_data)
+    line = next(l for l in sheet.splitlines() if l.startswith("Natural malefics:"))
+    for name, g in chart["grahas"].items():
+        if g["bphs_nature"] == "malefic":
+            assert name in line
+    assert "Moon (" in sheet  # Moon's nature carries its paksha reason
+
+
+def test_functional_nature_scorpio_lagna():
+    lords = {1: "Mars", 2: "Jupiter", 3: "Saturn", 4: "Saturn", 5: "Jupiter",
+             6: "Mars", 7: "Venus", 8: "Mercury", 9: "Moon", 10: "Sun",
+             11: "Mercury", 12: "Venus"}
+    fn = facts.functional_nature(lords)
+    assert fn["Mars"] == "benefic" and fn["Jupiter"] == "benefic" and fn["Moon"] == "benefic"
+    assert fn["Saturn"] == "malefic" and fn["Mercury"] == "malefic"
+    assert fn["Sun"] == "neutral" and fn["Venus"] == "neutral"
+
+
+def test_functional_nature_yogakaraka():
+    # Taurus lagna: Saturn owns 9 and 10.
+    lords = {1: "Venus", 2: "Mercury", 3: "Moon", 4: "Sun", 5: "Mercury", 6: "Venus",
+             7: "Mars", 8: "Jupiter", 9: "Saturn", 10: "Saturn", 11: "Jupiter", 12: "Mars"}
+    assert facts.functional_nature(lords)["Saturn"] == "yogakaraka"
+    assert facts.functional_nature(lords)["Jupiter"] == "malefic"
+
+
+def test_fact_sheet_still_compact(engine_data):
+    assert len(facts.fact_sheet(*engine_data)) < 9000
+
+
+def test_query_naming_a_house_is_not_overridden(engine_data):
+    ctx = facts.query_context(facts.fact_sheet(*engine_data))
+    q = retrieval.expand_query("What if the lagna lord is in the 6th?", ctx)
+    assert "1st house" not in q

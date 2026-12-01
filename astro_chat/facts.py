@@ -39,6 +39,34 @@ def fact_sheet(chart: dict, rules: dict, shadbala: dict) -> str:
         occ = ", ".join(h.get("occupants") or []) or "empty"
         out.append(f"- House {h['house']} ({h['sign']['name']}): lord {h['lord']}; {occ}")
 
+    by_house: dict[int, list[str]] = {}
+    for name, g in chart["grahas"].items():
+        by_house.setdefault(g["house"], []).append(name)
+    conj = [f"{' + '.join(names)} in {chart['grahas'][names[0]]['sign']} (house {h})"
+            for h, names in sorted(by_house.items()) if len(names) > 1]
+    out.append("\nConjunctions (same sign): " + ("; ".join(conj) or "none"))
+
+    if chart.get("aspects"):
+        out.append("\nGraha drishti (full aspects; Mars 4/8, Jupiter 5/9, Saturn 3/10, all 7):")
+        for a in chart["aspects"]:
+            out.append(f"- {a['graha']} (house {a['from_house']}) aspects houses "
+                       + ", ".join(str(h) for h in a["aspects_houses"])
+                       + "; grahas " + (", ".join(a["aspects_grahas"]) or "none"))
+
+    nature: dict[str, list[str]] = {"benefic": [], "malefic": []}
+    for name, g in chart["grahas"].items():
+        kind = g.get("bphs_nature") or g.get("nature")
+        if kind in nature:
+            why = [r for r in g.get("bphs_nature_reasons") or [] if r != "natural classification"]
+            nature[kind].append(name + (f" ({'; '.join(why)})" if why else ""))
+    out.append("\nNatural benefics: " + (", ".join(nature["benefic"]) or "none"))
+    out.append("Natural malefics: " + (", ".join(nature["malefic"]) or "none"))
+
+    lords = {h["house"]: h["lord"] for h in chart["houses"]}
+    fn = functional_nature(lords)
+    out.append(f"Functional nature for {lg['sign']} lagna (Parashari lordship, simplified): "
+               + ", ".join(f"{g} {k}" for g, k in fn.items()))
+
     cur = chart.get("current_dasha") or {}
     if cur.get("chain"):
         out.append(f"\nCurrent Vimshottari dasha (as of {_date(cur.get('as_of'))}):")
@@ -83,3 +111,38 @@ def parse_placements(sheet: str) -> dict[str, dict]:
     """Recover placements from a stored fact sheet, for the reply checks."""
     return {m[1]: {"sign": m[2], "sign_en": m[3], "house": int(m[4])}
             for m in _GRAHA_LINE.finditer(sheet)}
+
+
+TRIKONA, KENDRA, DUSTHANA = {1, 5, 9}, {4, 7, 10}, {3, 6, 8, 11}
+
+
+def functional_nature(house_lords: dict[int, str]) -> dict[str, str]:
+    """Lordship-based nature (BPHS ch.34, simplified): kendra plus trikona
+    lord is yogakaraka; lagna or trikona lord benefic; lord of 3/6/8/11 malefic
+    unless it also owns a trikona; 2/12 and kendra-only lords neutral."""
+    owned: dict[str, set[int]] = {}
+    for house, lord in house_lords.items():
+        owned.setdefault(lord, set()).add(int(house))
+    out = {}
+    for graha, houses in owned.items():
+        trikona = houses & TRIKONA
+        if trikona - {1} and houses & KENDRA:
+            out[graha] = "yogakaraka"
+        elif 1 in houses or (trikona and not houses & DUSTHANA):
+            out[graha] = "benefic"
+        elif houses & DUSTHANA:
+            out[graha] = "mixed" if trikona else "malefic"
+        else:
+            out[graha] = "neutral"
+    return out
+
+
+_HOUSE_LINE = re.compile(r"^- House (\d+) \(\w+\): lord (\w+);", re.M)
+_DASHA_LINE = re.compile(r"^- (?:maha|antar|pratyantar|sookshma|prana)\w* (\w+):", re.M)
+
+
+def query_context(sheet: str) -> dict:
+    """What retrieval needs from a fact sheet (fresh or stored)."""
+    return {"placements": parse_placements(sheet),
+            "house_lords": {int(h): lord for h, lord in _HOUSE_LINE.findall(sheet)},
+            "dasha": _DASHA_LINE.findall(sheet)}

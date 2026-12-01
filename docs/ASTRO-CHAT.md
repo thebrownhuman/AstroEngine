@@ -49,7 +49,12 @@ With birth fields, session creation calls the engine once each for `/v1/chart`
 passed through (bad date, unknown place); other failures give 502.
 
 The fact sheet holds: lagna; each graha's sign, house, nakshatra-pada,
-dignity, retrograde and combust state; house lords; the current dasha chain
+dignity, retrograde and combust state; house lords and occupants;
+conjunctions (same sign); graha drishti (full aspects, with the Mars 4/8,
+Jupiter 5/9 and Saturn 3/10 specials) from the engine; natural benefics and
+malefics as the engine classifies them (waxing/waning Moon, Mercury by
+association); functional nature by lordship for the lagna (simplified
+Parashari: yogakaraka, benefic, malefic, mixed, neutral); the current dasha chain
 with dates; present yogas (name + reason); shadbala `total_rupas`, `is_strong`
 and rank; fired rules (id, meaning, source ch.v).
 
@@ -67,8 +72,9 @@ astro_chat has no database. Storage sits behind the `SessionStore` protocol in
 `astro_chat/app.py` (`add`, `touch`, `delete`, `sweep`), implemented by
 `InMemorySessionStore`; a Redis store can be passed to `create_app(store=...)`.
 
- `sources`
-are snippets of at most 300 characters, never whole pages. `reasoning_content`
+## Replies
+
+`sources` are snippets of at most 300 characters, never whole pages. `reasoning_content`
 is not returned unless `CHAT_RETURN_REASONING=true`.
 
 ## Environment
@@ -95,6 +101,16 @@ Put the usable OCR text in `./books` next to `docker-compose.yml` (mounted
 read-only): `bphs_santhanam_v1.txt`, `bphs_santhanam_v2.txt`,
 `graha_bhava_balas.txt`. The Sharma `vol1/vol2.txt` may be added; the quality
 filter drops their garbage chunks. Image-only PDFs are not used.
+
+Retrieval copes with the OCR: lines that are mostly not word-shaped
+(Devanagari read as Latin) are dropped, chunks still mostly garble are
+dropped, glued words ("theascendantlord") are split against the corpus
+vocabulary, and terms are normalised (lagna to ascendant, sixth to 6th).
+Chunks break at numbered verses. Adjacent query terms found in order earn a
+bonus. The question is expanded with chart phrases from the session's fact
+sheet: "ascendant lord in 1st house" for a lagna-lord question (unless the
+question names a house), the Nth lord's house, a named graha's house and sign,
+and the running dasha lords.
 
 Passages are tagged with book, page (form feeds or `Page N` markers) and
 chapter (`CHAPTER N` / `Ch. N` headings) when detectable.
